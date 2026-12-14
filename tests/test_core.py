@@ -1,0 +1,61 @@
+"""核心纯函数单元测试（不依赖 Ollama / Chroma，可离线跑）。
+
+运行：python -m pytest tests/ -v
+"""
+from __future__ import annotations
+
+from app.ingest import _chunk_id, split_text
+from app.retriever import bm25_scores, rrf_fuse, tokenize
+
+
+def test_tokenize_chinese_bigram() -> None:
+    tokens = tokenize("结伙殴打")
+    assert "结伙" in tokens
+    assert "伙殴" in tokens
+    assert "殴打" in tokens
+
+
+def test_tokenize_mixed_text() -> None:
+    tokens = tokenize("刑法第234条 theft")
+    assert "234" in tokens
+    assert "theft" in tokens
+    # 单字不切（要求连续汉字 2 字以上）
+    assert "刑" not in tokens
+
+
+def test_bm25_ranks_relevant_doc_first() -> None:
+    docs = [
+        "结伙殴打他人的，处十日以上十五日以下拘留。",
+        "扰乱公共场所秩序的，处警告或者二百元以下罚款。",
+        "盗窃公私财物的，处五日以上十日以下拘留。",
+    ]
+    scores = bm25_scores("结伙殴打他人", docs)
+    assert scores[0] == max(scores)
+    assert scores[0] > 0
+
+
+def test_bm25_empty_query_returns_zeros() -> None:
+    scores = bm25_scores("", ["任意文本"])
+    assert scores == [0.0]
+
+
+def test_rrf_fuse_prefers_doc_in_both_lists() -> None:
+    # 文档 1 在两路排名中都靠前 → RRF 分数最高
+    fused = rrf_fuse([[0, 1, 2], [2, 0, 1]])
+    assert fused[0] > fused[1]
+    assert len(fused) == 3
+
+
+def test_split_text_respects_chunk_size() -> None:
+    text = "第一条 " + "内容。" * 400
+    chunks = split_text(text)
+    assert chunks, "切分结果不应为空"
+    assert all(len(c) <= 600 for c in chunks), "单块长度不应显著超过 chunk_size"
+
+
+def test_chunk_id_is_stable_and_distinct() -> None:
+    a = _chunk_id("laws", "法.md", 0, "文本A")
+    b = _chunk_id("laws", "法.md", 0, "文本A")
+    c = _chunk_id("laws", "法.md", 1, "文本A")
+    assert a == b, "同样输入应生成同样 ID（保证重复入库幂等）"
+    assert a != c, "不同分块序号应生成不同 ID"

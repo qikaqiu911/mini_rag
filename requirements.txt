@@ -1,0 +1,13 @@
+langchain-core>=0.3
+langchain-community>=0.3
+langchain-ollama>=0.2
+langchain-text-splitters>=0.3
+chromadb>=0.5
+fastapi>=0.115
+uvicorn[standard]>=0.30
+pypdf>=5.0
+python-dotenv>=1.0
+pyyaml>=6.0
+rich>=13.0
+beautifulsoup4>=4.12
+lxml>=5.0

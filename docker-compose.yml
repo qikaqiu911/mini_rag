@@ -1,0 +1,18 @@
+services:
+  api:
+    build: .
+    image: mini-rag:latest
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      # 容器内访问宿主机上的 Ollama
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # 向量库与语料持久化，重建容器不丢索引
+      - ./data/chroma:/app/data/chroma
+      - ./data/raw:/app/data/raw
+    restart: unless-stopped

@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Mini-RAG · 本地知识库问答</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --panel: #ffffff;
+    --border: #e5e7eb;
+    --text: #1f2328;
+    --muted: #6b7280;
+    --accent: #4f46e5;
+    --accent-soft: #eef2ff;
+    --ok: #059669;
+    --warn: #b45309;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    font-size: 14px;
+  }
+  header {
+    padding: 14px 22px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-shrink: 0;
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; letter-spacing: .2px; }
+  .badge {
+    font-size: 12px; padding: 3px 9px; border-radius: 99px;
+    background: var(--accent-soft); color: var(--accent); font-weight: 500;
+  }
+  .badge.mono { font-family: ui-monospace, Consolas, monospace; font-weight: 400; }
+  .status { margin-left: auto; display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); display: inline-block; }
+  .dot.off { background: #d1d5db; }
+
+  main { flex: 1; display: flex; min-height: 0; }
+
+  aside {
+    width: 268px;
+    flex-shrink: 0;
+    border-right: 1px solid var(--border);
+    background: var(--panel);
+    padding: 18px 16px;
+    overflow-y: auto;
+  }
+  .group { margin-bottom: 22px; }
+  .group h3 {
+    font-size: 11px; text-transform: uppercase; letter-spacing: .08em;
+    color: var(--muted); margin: 0 0 10px; font-weight: 600;
+  }
+  .field { margin-bottom: 14px; }
+  .field label { display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 6px; color: #374151; }
+  .field .val { color: var(--accent); font-weight: 600; font-family: ui-monospace, monospace; }
+  select, input[type="text"] {
+    width: 100%; padding: 8px 10px; border: 1px solid var(--border);
+    border-radius: 8px; background: #fff; font-size: 13px; color: var(--text);
+    font-family: inherit; outline: none;
+  }
+  select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(79,70,229,.1); }
+  input[type="range"] { width: 100%; accent-color: var(--accent); }
+
+  .switch { display: flex; align-items: center; justify-content: space-between; padding: 8px 0; }
+  .switch span { font-size: 12.5px; color: #374151; }
+  .toggle {
+    width: 40px; height: 22px; border-radius: 99px; background: #d1d5db;
+    position: relative; cursor: pointer; transition: background .18s; flex-shrink: 0;
+  }
+  .toggle::after {
+    content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
+    border-radius: 50%; background: #fff; transition: transform .18s;
+  }
+  .toggle.on { background: var(--accent); }
+  .toggle.on::after { transform: translateX(18px); }
+
+  .kb-item {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 7px 0; border-bottom: 1px dashed #f1f2f4; font-size: 12.5px;
+  }
+  .kb-item:last-child { border-bottom: none; }
+  .kb-item .cnt { color: var(--muted); font-family: ui-monospace, monospace; }
+
+  .examples button {
+    display: block; width: 100%; text-align: left; margin-bottom: 7px;
+    padding: 8px 10px; font-size: 12.5px; line-height: 1.45;
+    background: #fafafa; border: 1px solid var(--border); border-radius: 8px;
+    color: #374151; cursor: pointer; font-family: inherit; transition: all .15s;
+  }
+  .examples button:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+
+  section.chat { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #messages { flex: 1; overflow-y: auto; padding: 22px 26px; }
+  .msg { max-width: 780px; margin: 0 auto 20px; display: flex; gap: 12px; }
+  .msg .avatar {
+    width: 28px; height: 28px; border-radius: 8px; flex-shrink: 0;
+    display: grid; place-items: center; font-size: 12px; font-weight: 600;
+  }
+  .msg.user .avatar { background: #111827; color: #fff; }
+  .msg.bot .avatar { background: var(--accent); color: #fff; }
+  .msg .body { flex: 1; min-width: 0; }
+  .bubble {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 12px 15px; line-height: 1.7;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .msg.user .bubble { background: #111827; color: #fff; border-color: #111827; }
+  .meta { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+  .chip {
+    font-size: 11.5px; padding: 2px 8px; border-radius: 6px;
+    background: #f3f4f6; color: var(--muted); font-family: ui-monospace, monospace;
+  }
+  .chip.kb { background: var(--accent-soft); color: var(--accent); }
+  .sources { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .src {
+    border: 1px solid var(--border); border-radius: 9px; padding: 9px 11px;
+    background: #fcfcfd; font-size: 12.5px;
+  }
+  .src .head { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; }
+  .src .idx {
+    width: 18px; height: 18px; border-radius: 5px; background: var(--accent);
+    color: #fff; font-size: 11px; display: grid; place-items: center; flex-shrink: 0;
+  }
+  .src .name { color: #374151; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .src .score { color: var(--muted); font-family: ui-monospace, monospace; font-size: 11px; }
+  .src .snip { color: var(--muted); line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .src:hover .snip { -webkit-line-clamp: unset; }
+
+  .typing { display: inline-flex; gap: 4px; align-items: center; }
+  .typing i {
+    width: 5px; height: 5px; border-radius: 50%; background: #9ca3af;
+    animation: blink 1.2s infinite;
+  }
+  .typing i:nth-child(2) { animation-delay: .2s; }
+  .typing i:nth-child(3) { animation-delay: .4s; }
+  @keyframes blink { 0%,60%,100% { opacity: .25 } 30% { opacity: 1 } }
+
+  footer { border-top: 1px solid var(--border); background: var(--panel); padding: 14px 26px 18px; flex-shrink: 0; }
+  .inputbar {
+    max-width: 780px; margin: 0 auto; display: flex; gap: 10px; align-items: flex-end;
+  }
+  .inputbar input {
+    flex: 1; padding: 11px 14px; border: 1px solid var(--border); border-radius: 10px;
+    font-size: 14px; font-family: inherit; outline: none;
+  }
+  .inputbar input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(79,70,229,.1); }
+  .inputbar button {
+    padding: 11px 20px; border: none; border-radius: 10px; background: var(--accent);
+    color: #fff; font-size: 14px; font-weight: 500; cursor: pointer; font-family: inherit;
+  }
+  .inputbar button:disabled { background: #c7d2fe; cursor: not-allowed; }
+  .hint { max-width: 780px; margin: 8px auto 0; font-size: 11.5px; color: #9ca3af; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Mini-RAG</h1>
+  <span class="badge">本地知识库问答</span>
+  <span class="badge mono" id="models">model…</span>
+  <div class="status">
+    <span class="dot" id="healthDot"></span>
+    <span id="healthText">连接中…</span>
+  </div>
+</header>
+
+<main>
+  <aside>
+    <div class="group">
+      <h3>检索控制台</h3>
+      <div class="field">
+        <label>路由策略</label>
+        <select id="strategy">
+          <option value="rule" selected>关键词规则（快，推荐）</option>
+          <option value="llm">自动路由（模型判断，慢约 4 秒）</option>
+          <option value="none">关闭路由（全库检索）</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>召回条数 TopK <span class="val" id="topkVal">4</span></label>
+        <input type="range" id="topk" min="1" max="8" value="4" />
+      </div>
+      <div class="switch">
+        <span>混合检索（BM25）</span>
+        <div class="toggle on" id="keywordToggle"></div>
+      </div>
+    </div>
+
+    <div class="group">
+      <h3>知识库</h3>
+      <div id="kbList"></div>
+    </div>
+
+    <div class="group examples">
+      <h3>示例问题</h3>
+      <button data-q="结伙殴打他人怎么处罚？">结伙殴打他人怎么处罚？</button>
+      <button data-q="被殴打后多久内可以报案？">被殴打后多久内可以报案？</button>
+      <button data-q="口头传唤需要什么条件？">口头传唤需要什么条件？</button>
+      <button data-q="轻微伤和轻伤有什么区别？">轻微伤和轻伤有什么区别？</button>
+    </div>
+  </aside>
+
+  <section class="chat">
+    <div id="messages"></div>
+    <footer>
+      <div class="inputbar">
+        <input id="q" type="text" placeholder="问点什么…（Enter 发送）" autocomplete="off" />
+        <button id="send">发送</button>
+      </div>
+      <div class="hint">答案严格依据知识库内容生成，并标注引用来源；没有依据时会明确说明"资料中未提及"。</div>
+    </footer>
+  </section>
+</main>
+
+<script>
+const state = { keyword: true, topk: 4, kbs: [], busy: false };
+
+const $ = (id) => document.getElementById(id);
+const messagesEl = $("messages");
+
+async function loadStats() {
+  try {
+    const r = await fetch("/stats");
+    const d = await r.json();
+    $("models").textContent = `${d.defaults.chat_model} + ${d.defaults.embed_model}`;
+    $("healthDot").classList.remove("off");
+    $("healthText").textContent = "服务正常";
+    state.kbs = Object.entries(d.collections);
+    $("kbList").innerHTML = state.kbs
+      .map(([kb, n]) => `<div class="kb-item"><span>${kb}</span><span class="cnt">${n} 块</span></div>`)
+      .join("");
+  } catch (e) {
+    $("healthDot").classList.add("off");
+    $("healthText").textContent = "服务未连接";
+  }
+}
+
+function el(tag, cls, html) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (html !== undefined) n.innerHTML = html;
+  return n;
+}
+
+function addUserMsg(text) {
+  const wrap = el("div", "msg user");
+  wrap.appendChild(el("div", "avatar", "我"));
+  const body = el("div", "body");
+  body.appendChild(el("div", "bubble", escapeHtml(text)));
+  wrap.appendChild(body);
+  messagesEl.appendChild(wrap);
+  scrollBottom();
+}
+
+function addBotMsg() {
+  const wrap = el("div", "msg bot");
+  wrap.appendChild(el("div", "avatar", "AI"));
+  const body = el("div", "body");
+  const bubble = el("div", "bubble", '<span class="typing"><i></i><i></i><i></i></span>');
+  body.appendChild(bubble);
+  wrap.appendChild(body);
+  messagesEl.appendChild(wrap);
+  scrollBottom();
+  return { wrap, body, bubble };
+}
+
+function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function fillBot(ui, data) {
+  ui.bubble.innerHTML = escapeHtml(data.answer);
+
+  const meta = el("div", "meta");
+  meta.appendChild(el("span", "chip kb", "路由 → " + (data.routed_kbs.join(" , ") || "无")));
+  meta.appendChild(el("span", "chip", data.latency_ms + " ms"));
+  meta.appendChild(el("span", "chip", state.keyword ? "混合检索" : "纯向量"));
+  meta.appendChild(el("span", "chip", "TopK " + state.topk));
+  ui.body.appendChild(meta);
+
+  if (data.sources && data.sources.length) {
+    const box = el("div", "sources");
+    data.sources.forEach((s) => {
+      const card = el("div", "src");
+      card.innerHTML = `
+        <div class="head">
+          <span class="idx">${s.index}</span>
+          <span class="name">${escapeHtml(s.source || "unknown")}</span>
+          <span class="score">${s.kb} · ${Number(s.score).toFixed(4)}</span>
+        </div>
+        <div class="snip">${escapeHtml(s.snippet || "")}</div>`;
+      box.appendChild(card);
+    });
+    ui.body.appendChild(box);
+  }
+  scrollBottom();
+}
+
+function scrollBottom() { messagesEl.scrollTop = messagesEl.scrollHeight; }
+
+async function ask() {
+  const input = $("q");
+  const question = input.value.trim();
+  if (!question || state.busy) return;
+  state.busy = true;
+  $("send").disabled = true;
+  input.value = "";
+
+  addUserMsg(question);
+  const ui = addBotMsg();
+
+  try {
+    const r = await fetch("/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        question,
+        router_strategy: $("strategy").value,
+        top_k: state.topk,
+        use_keyword: state.keyword,
+      }),
+    });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    fillBot(ui, await r.json());
+  } catch (e) {
+    ui.bubble.innerHTML = "请求失败：" + escapeHtml(e.message) + "<br/>检查后端是否在运行（uvicorn app.api:app --port 8000）";
+  } finally {
+    state.busy = false;
+    $("send").disabled = false;
+    input.focus();
+  }
+}
+
+$("send").addEventListener("click", ask);
+$("q").addEventListener("keydown", (e) => { if (e.key === "Enter") ask(); });
+$("topk").addEventListener("input", (e) => { state.topk = Number(e.target.value); $("topkVal").textContent = e.target.value; });
+$("keywordToggle").addEventListener("click", (e) => {
+  state.keyword = !state.keyword;
+  e.target.classList.toggle("on", state.keyword);
+});
+document.querySelectorAll(".examples button").forEach((b) => {
+  b.addEventListener("click", () => { $("q").value = b.dataset.q; ask(); });
+});
+
+loadStats();
+</script>
+</body>
+</html>
