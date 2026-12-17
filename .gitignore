@@ -14,6 +14,7 @@ data/chroma/
 # 评测与运行产物
 output/
 data/eval/report.json
+data/eval/e2e_report.json
 *.log
 
 # 编辑器
