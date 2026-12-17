@@ -16,6 +16,9 @@ from .config import settings
 from .store import all_documents, embed_query, query as vector_query
 
 _TOKEN_RE = re.compile(r"[\u4e00-\u9fa5]{2,}|[A-Za-z0-9]+")
+# 条文编号引用（含"之一/之二"后缀），用于条号精确匹配通道
+_ARTICLE_REF_RE = re.compile(r"第[一二三四五六七八九十百千零〇]+条(?:之[一二三四五六七八九十]+)?")
+ARTICLE_REF_WEIGHT = 2.0
 
 
 def tokenize(text: str) -> list[str]:
@@ -59,6 +62,20 @@ def bm25_scores(query_text: str, docs: list[str], k1: float = 1.5, b: float = 0.
             score += idf * (tf[q] * (k1 + 1)) / (denom or 1)
         scores.append(score)
     return scores
+
+
+def _lcs_len(a: str, b: str) -> int:
+    """最长公共子串长度（滚动数组 DP，短串场景够用）。"""
+    best = 0
+    prev = [0] * (len(b) + 1)
+    for ch in a:
+        cur = [0] * (len(b) + 1)
+        for j, ch2 in enumerate(b, start=1):
+            if ch == ch2:
+                cur[j] = prev[j - 1] + 1
+                best = max(best, cur[j])
+        prev = cur
+    return best
 
 
 def rrf_fuse(rankings: list[list[int]], k: int = 60) -> list[float]:
@@ -110,7 +127,38 @@ def retrieve(
     for rank, doc_id in enumerate(bm25_ids, start=1):
         fused[doc_id] = fused.get(doc_id, 0.0) + keyword_weight / (60 + rank)
 
+    # 条号精确匹配通道：查询点名"第五十一条"时，BM25 会被法名（治安/管理/处罚）等
+    # 泛词带偏，向量又不认条号（问 51 条返回 50 条）。这里把「文本里确实出现该条号」
+    # 的块单独作为一路排名融合，并给较高权重。
+    refs = _ARTICLE_REF_RE.findall(query_text)
     by_id: dict[str, dict[str, Any]] = {h["id"]: dict(h) for h in vector_hits}
+    if refs:
+        # 多条法律都有同号条文（第五十一条 存在于治安法/刑法/反诈法…）：
+        # 若查询点名了法律名（或足够长的法名片段，如"程序规定"），只在对应文件的块里匹配条号
+        hinted: list[dict[str, Any]] = []
+        hinted_ids: set[str] = set()
+        for d in all_docs:
+            src = str(d.get("metadata", {}).get("source", ""))
+            stem = src.rsplit("/", 1)[-1].rsplit(".", 1)[0].split("-")[0]
+            if not stem:
+                continue
+            in_hint = stem in query_text or (
+                len(stem) > 3 and _lcs_len(stem, query_text) >= 4
+            )
+            if in_hint and any(ref in d["text"] for ref in refs):
+                hinted.append(d)
+                hinted_ids.add(d["id"])
+        pool_docs = hinted if hinted else [
+            d for d in all_docs if any(ref in d["text"] for ref in refs)
+        ]
+        exact_ids = [d["id"] for d in pool_docs][:pool]
+        for rank, doc_id in enumerate(exact_ids, start=1):
+            fused[doc_id] = fused.get(doc_id, 0.0) + ARTICLE_REF_WEIGHT / (60 + rank)
+        exact_set = set(exact_ids)
+        for d in all_docs:
+            if d["id"] in exact_set:
+                by_id.setdefault(d["id"], {"id": d["id"], "text": d["text"], "metadata": d["metadata"], "score": 0.0})
+
     for i in ranked_idx:
         doc = all_docs[i]
         by_id.setdefault(doc["id"], {"id": doc["id"], "text": doc["text"], "metadata": doc["metadata"], "score": 0.0})

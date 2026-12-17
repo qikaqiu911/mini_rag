@@ -59,3 +59,26 @@ def test_chunk_id_is_stable_and_distinct() -> None:
     c = _chunk_id("laws", "法.md", 1, "文本A")
     assert a == b, "同样输入应生成同样 ID（保证重复入库幂等）"
     assert a != c, "不同分块序号应生成不同 ID"
+
+
+def test_split_keeps_article_number_with_body() -> None:
+    text = (
+        "标题行\n"
+        "第一条 为了测试。\n"
+        "第二条 这是第二条正文。\n"
+        "第五十一条 殴打他人的，处五日以上十日以下拘留。\n"
+        "第五十二条 猥亵他人的，处五日以上十日以下拘留。\n"
+    )
+    chunks = split_text(text)
+    hit = [c for c in chunks if "第五十一条" in c]
+    assert hit, "应存在含第五十一条的块"
+    assert any("殴打他人的" in c for c in hit), "条号必须和正文在同一块里"
+
+
+def test_long_article_subchunks_carry_label() -> None:
+    body = "第五条 " + "内容。" * 600  # 远超 chunk_size
+    text = "第一条 开头。\n第二条 开头。\n第三条 开头。\n" + body + "\n第六条 结尾。"
+    chunks = split_text(text)
+    parts = [c for c in chunks if "内容。" in c]
+    assert len(parts) > 1, "超长条文应被切成多块"
+    assert all(c.startswith("第五条") for c in parts), "每个子块都应带条号前缀"
