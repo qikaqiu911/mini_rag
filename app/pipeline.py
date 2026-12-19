@@ -52,6 +52,7 @@ def answer(
     router_strategy: str = "llm",
     top_k: int | None = None,
     use_keyword: bool | None = None,
+    use_rerank: bool | None = None,
 ) -> RAGResult:
     started = time.perf_counter()
 
@@ -59,7 +60,7 @@ def answer(
 
     hits: list[dict[str, Any]] = []
     if targets:
-        hits = retrieve_multi(targets, question, top_k=top_k, use_keyword=use_keyword)
+        hits = retrieve_multi(targets, question, top_k=top_k, use_keyword=use_keyword, rerank=use_rerank)
 
     if not hits:
         return RAGResult(
@@ -87,6 +88,7 @@ def answer(
                 "kb": meta.get("hit_kb", meta.get("kb", "")),
                 "source": meta.get("source", ""),
                 "score": hit.get("rrf_score", 0.0),
+                "rerank_score": hit.get("rerank_score"),
                 "snippet": hit["text"][:120],
             }
         )

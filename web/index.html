@@ -195,6 +195,10 @@
         <span>混合检索（BM25）</span>
         <div class="toggle on" id="keywordToggle"></div>
       </div>
+      <div class="switch">
+        <span>精排（Rerank）</span>
+        <div class="toggle" id="rerankToggle"></div>
+      </div>
     </div>
 
     <div class="group">
@@ -224,7 +228,7 @@
 </main>
 
 <script>
-const state = { keyword: true, topk: 4, kbs: [], busy: false };
+const state = { keyword: true, rerank: false, topk: 4, kbs: [], busy: false };
 
 const $ = (id) => document.getElementById(id);
 const messagesEl = $("messages");
@@ -286,6 +290,7 @@ function fillBot(ui, data) {
   meta.appendChild(el("span", "chip kb", "路由 → " + (data.routed_kbs.join(" , ") || "无")));
   meta.appendChild(el("span", "chip", data.latency_ms + " ms"));
   meta.appendChild(el("span", "chip", state.keyword ? "混合检索" : "纯向量"));
+  meta.appendChild(el("span", "chip", state.rerank ? "精排" : "无精排"));
   meta.appendChild(el("span", "chip", "TopK " + state.topk));
   ui.body.appendChild(meta);
 
@@ -329,6 +334,7 @@ async function ask() {
         router_strategy: $("strategy").value,
         top_k: state.topk,
         use_keyword: state.keyword,
+        use_rerank: state.rerank,
       }),
     });
     if (!r.ok) throw new Error("HTTP " + r.status);
@@ -348,6 +354,10 @@ $("topk").addEventListener("input", (e) => { state.topk = Number(e.target.value)
 $("keywordToggle").addEventListener("click", (e) => {
   state.keyword = !state.keyword;
   e.target.classList.toggle("on", state.keyword);
+});
+$("rerankToggle").addEventListener("click", (e) => {
+  state.rerank = !state.rerank;
+  e.target.classList.toggle("on", state.rerank);
 });
 document.querySelectorAll(".examples button").forEach((b) => {
   b.addEventListener("click", () => { $("q").value = b.dataset.q; ask(); });

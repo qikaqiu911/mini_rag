@@ -34,6 +34,20 @@ class Settings:
     temperature: float = field(default_factory=lambda: float(os.getenv("TEMPERATURE", "0.2")))
     max_context_chars: int = field(default_factory=lambda: int(os.getenv("MAX_CONTEXT_CHARS", "6000")))
 
+    # 精排（Cross-Encoder）：对融合后的候选再打分重排，默认 CPU 避免挤占 Ollama 显存
+    enable_rerank: bool = field(default_factory=lambda: _bool("ENABLE_RERANK", False))
+    rerank_backend: str = field(default_factory=lambda: os.getenv("RERANK_BACKEND", "onnx"))
+    rerank_model: str = field(default_factory=lambda: os.getenv("RERANK_MODEL", "BAAI/bge-reranker-v2-m3"))
+    rerank_onnx_dir: str = field(
+        default_factory=lambda: os.getenv(
+            "RERANK_ONNX_DIR", str(BASE_DIR.parent / "models" / "bge-reranker-v2-m3-onnx")
+        )
+    )
+    rerank_max_length: int = field(default_factory=lambda: int(os.getenv("RERANK_MAX_LENGTH", "256")))
+    # 打分时只取候选块前 N 个字符（条文首句已含结论），显著降低 CPU 精排耗时
+    rerank_max_chars: int = field(default_factory=lambda: int(os.getenv("RERANK_MAX_CHARS", "120")))
+    rerank_candidates: int = field(default_factory=lambda: int(os.getenv("RERANK_CANDIDATES", "12")))
+
 
 settings = Settings()
 

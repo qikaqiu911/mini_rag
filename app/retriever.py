@@ -13,6 +13,7 @@ from collections import Counter
 from typing import Any
 
 from .config import settings
+from .query_rewrite import expand_query
 from .store import all_documents, embed_query, query as vector_query
 
 _TOKEN_RE = re.compile(r"[\u4e00-\u9fa5]{2,}|[A-Za-z0-9]+")
@@ -93,30 +94,39 @@ def retrieve(
     top_k: int | None = None,
     use_keyword: bool | None = None,
     keyword_weight: float = 0.5,
+    rerank: bool | None = None,
 ) -> list[dict[str, Any]]:
-    """混合检索：向量召回 + BM25 全库打分，用加权 RRF 融合两路排名。
+    """混合检索：向量召回 + BM25 全库打分，用加权 RRF 融合两路排名，可接 Cross-Encoder 精排。
 
     keyword_weight：关键词路的 RRF 权重。中文 2-gram 分词下 BM25 噪声较大，
     实测 1.0 会挤掉向量命中的正确块，0.5 左右更稳（见 scripts/evaluate.py）。
+    rerank：是否对融合后的候选做精排（默认读 ENABLE_RERANK）。
     """
     top_k = top_k or settings.top_k
     use_keyword = settings.enable_keyword_retrieval if use_keyword is None else use_keyword
+    do_rerank = settings.enable_rerank if rerank is None else rerank
+    cand_n = max(top_k, settings.rerank_candidates) if do_rerank else top_k
+    # 口语词改写（醉驾→醉酒驾驶机动车 等）：仅作用于检索侧，不改用户原问题
+    search_text = expand_query(query_text)
 
-    pool = max(top_k * 6, 30)
-    vector_hits = vector_query(kb, embed_query(query_text), pool)
+    # 开启精排时候选池要足够大：RRF 融合会把"双路都上榜"的近似条文排前面，
+    # 只在向量榜的正确答案可能掉到第 8~10 位，候选不足就永远进不了精排
+    pool = max(top_k * 6, cand_n * 6 if do_rerank else 0, 30)
+    vector_hits = vector_query(kb, embed_query(search_text), pool)
     if not vector_hits:
         return []
     if not use_keyword:
-        for hit in vector_hits[:top_k]:
+        candidates = vector_hits[:cand_n]
+        for hit in candidates:
             hit["bm25_score"] = 0.0
             hit["rrf_score"] = round(hit["score"], 6)
-        return vector_hits[:top_k]
+        return _finalize(search_text, candidates, top_k, do_rerank)
 
     all_docs = all_documents(kb)
     if not all_docs:
-        return vector_hits[:top_k]
+        return _finalize(search_text, vector_hits[:cand_n], top_k, do_rerank)
 
-    scores = bm25_scores(query_text, [d["text"] for d in all_docs])
+    scores = bm25_scores(search_text, [d["text"] for d in all_docs])
     ranked_idx = sorted(range(len(all_docs)), key=lambda i: scores[i], reverse=True)[:pool]
     bm25_ids = [all_docs[i]["id"] for i in ranked_idx]
     bm25_map = {all_docs[i]["id"]: scores[i] for i in ranked_idx}
@@ -130,7 +140,7 @@ def retrieve(
     # 条号精确匹配通道：查询点名"第五十一条"时，BM25 会被法名（治安/管理/处罚）等
     # 泛词带偏，向量又不认条号（问 51 条返回 50 条）。这里把「文本里确实出现该条号」
     # 的块单独作为一路排名融合，并给较高权重。
-    refs = _ARTICLE_REF_RE.findall(query_text)
+    refs = _ARTICLE_REF_RE.findall(search_text)
     by_id: dict[str, dict[str, Any]] = {h["id"]: dict(h) for h in vector_hits}
     if refs:
         # 多条法律都有同号条文（第五十一条 存在于治安法/刑法/反诈法…）：
@@ -142,8 +152,8 @@ def retrieve(
             stem = src.rsplit("/", 1)[-1].rsplit(".", 1)[0].split("-")[0]
             if not stem:
                 continue
-            in_hint = stem in query_text or (
-                len(stem) > 3 and _lcs_len(stem, query_text) >= 4
+            in_hint = stem in search_text or (
+                len(stem) > 3 and _lcs_len(stem, search_text) >= 4
             )
             if in_hint and any(ref in d["text"] for ref in refs):
                 hinted.append(d)
@@ -164,12 +174,26 @@ def retrieve(
         by_id.setdefault(doc["id"], {"id": doc["id"], "text": doc["text"], "metadata": doc["metadata"], "score": 0.0})
 
     results: list[dict[str, Any]] = []
-    for doc_id, rrf in sorted(fused.items(), key=lambda kv: kv[1], reverse=True)[:top_k]:
+    for doc_id, rrf in sorted(fused.items(), key=lambda kv: kv[1], reverse=True)[:cand_n]:
         hit = by_id[doc_id]
         hit["bm25_score"] = round(bm25_map.get(doc_id, 0.0), 4)
         hit["rrf_score"] = round(rrf, 6)
         results.append(hit)
-    return results
+    return _finalize(search_text, results, top_k, do_rerank)
+
+
+def _finalize(
+    query_text: str,
+    candidates: list[dict[str, Any]],
+    top_k: int,
+    do_rerank: bool,
+) -> list[dict[str, Any]]:
+    """候选 → 最终结果：开启精排时用 Cross-Encoder 重排，否则直接截断。"""
+    if not do_rerank or not candidates:
+        return candidates[:top_k]
+    from .reranker import rerank_hits
+
+    return rerank_hits(query_text, candidates, top_k)
 
 
 def retrieve_multi(
@@ -178,12 +202,22 @@ def retrieve_multi(
     top_k: int | None = None,
     use_keyword: bool | None = None,
     keyword_weight: float = 0.5,
+    rerank: bool | None = None,
 ) -> list[dict[str, Any]]:
-    """跨知识库检索：各自检索后再合并排序，保留跨库来源标签。"""
+    """跨知识库检索：各库先不做精排，合并候选后统一精排（保证跨库可比）。"""
+    top_k = top_k or settings.top_k
+    do_rerank = settings.enable_rerank if rerank is None else rerank
+    per_kb_k = max(top_k, settings.rerank_candidates) if do_rerank else top_k
+    search_text = expand_query(query_text)
+
     merged: list[dict[str, Any]] = []
     for kb in kbs:
-        for hit in retrieve(kb, query_text, top_k, use_keyword, keyword_weight):
+        for hit in retrieve(
+            kb, query_text, top_k=per_kb_k, use_keyword=use_keyword,
+            keyword_weight=keyword_weight, rerank=False,
+        ):
             hit.setdefault("metadata", {})["hit_kb"] = kb
             merged.append(hit)
     merged.sort(key=lambda h: h.get("rrf_score", 0.0), reverse=True)
-    return merged[: (top_k or settings.top_k)]
+    candidates = merged[:per_kb_k] if do_rerank else merged
+    return _finalize(search_text, candidates, top_k, do_rerank)

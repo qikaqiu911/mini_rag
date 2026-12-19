@@ -49,7 +49,13 @@ def load_and_validate() -> tuple[list[dict], list[dict]]:
     return valid, invalid
 
 
-def evaluate(config: str, items: list[dict], top_k: int, keyword_weight: float = 1.0) -> dict:
+def evaluate(
+    config: str,
+    items: list[dict],
+    top_k: int,
+    keyword_weight: float = 1.0,
+    rerank: bool = False,
+) -> dict:
     hit_at = {1: 0, top_k: 0}
     reciprocal = 0.0
     latencies: list[float] = []
@@ -63,6 +69,7 @@ def evaluate(config: str, items: list[dict], top_k: int, keyword_weight: float =
             top_k=top_k,
             use_keyword=(config != "vector"),
             keyword_weight=keyword_weight,
+            rerank=rerank,
         )
         latencies.append((time.perf_counter() - started) * 1000)
 
@@ -96,6 +103,7 @@ def evaluate(config: str, items: list[dict], top_k: int, keyword_weight: float =
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--topk", type=int, default=4)
+    parser.add_argument("--rerank", action="store_true", help="额外评测精排配置（CPU 很慢，约 15 分钟）")
     args = parser.parse_args()
 
     items, invalid = load_and_validate()
@@ -106,16 +114,12 @@ def main() -> None:
 
     reports = [
         evaluate("vector", items, args.topk),
-        evaluate("hybrid", items, args.topk, keyword_weight=1.0),
         evaluate("hybrid", items, args.topk, keyword_weight=0.5),
-        evaluate("hybrid", items, args.topk, keyword_weight=0.3),
     ]
-    labels = {
-        0: "纯向量",
-        1: "混合（权重 1.0）",
-        2: "混合（权重 0.5）",
-        3: "混合（权重 0.3）",
-    }
+    labels = {0: "纯向量", 1: "混合（权重 0.5）"}
+    if args.rerank:
+        reports.append(evaluate("hybrid", items, args.topk, keyword_weight=0.5, rerank=True))
+        labels[2] = "混合（权重 0.5）+ 精排"
     for i, r in enumerate(reports):
         r["label"] = labels[i]
 
@@ -149,12 +153,14 @@ def main() -> None:
         sub_table.add_column("配置")
         sub_table.add_column(f"Recall@{args.topk}", justify="right")
         sub_table.add_column(f"MRR@{args.topk}", justify="right")
-        for label, weight, use_kw in (
-            ("纯向量", 1.0, False),
-            ("混合（权重 1.0）", 1.0, True),
-            ("混合（权重 0.5）", 0.5, True),
-        ):
-            sub = evaluate("hybrid" if use_kw else "vector", subset, args.topk, keyword_weight=weight)
+        cfg_list = [
+            ("纯向量", 1.0, False, False),
+            ("混合（权重 0.5）", 0.5, True, False),
+        ]
+        if args.rerank:
+            cfg_list.append(("混合（权重 0.5）+ 精排", 0.5, True, True))
+        for label, weight, use_kw, rr in cfg_list:
+            sub = evaluate("hybrid" if use_kw else "vector", subset, args.topk, keyword_weight=weight, rerank=rr)
             sub_table.add_row(
                 label,
                 f"{sub[f'recall@{args.topk}']:.1%}",

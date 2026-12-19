@@ -82,3 +82,39 @@ def test_long_article_subchunks_carry_label() -> None:
     parts = [c for c in chunks if "内容。" in c]
     assert len(parts) > 1, "超长条文应被切成多块"
     assert all(c.startswith("第五条") for c in parts), "每个子块都应带条号前缀"
+
+
+def test_expand_query_maps_colloquial_terms() -> None:
+    from app.query_rewrite import expand_query
+
+    assert "醉酒驾驶机动车" in expand_query("醉驾怎么处罚")
+    assert "从建筑物中抛掷物品" in expand_query("高空抛物致人损害谁承担责任？")
+    assert expand_query("传唤最长多久") == "传唤最长多久", "无口语词时不应改动查询"
+
+
+def test_rerank_hits_reorders_by_score(monkeypatch) -> None:
+    from app import reranker
+
+    hits = [
+        {"text": "A", "metadata": {"source": "x"}},
+        {"text": "B", "metadata": {"source": "y"}},
+    ]
+    monkeypatch.setattr(reranker, "score_pairs", lambda pairs: [0.1, 5.0])
+    out = reranker.rerank_hits("q", hits, 2)
+    assert out[0]["text"] == "B"
+    assert out[0]["pre_rerank_rank"] == 2
+    assert out[0]["rerank_score"] > 0.9
+
+
+def test_rerank_falls_back_when_model_fails(monkeypatch) -> None:
+    from app import reranker
+
+    hits = [{"text": "A", "metadata": {}}, {"text": "B", "metadata": {}}]
+
+    def boom(pairs):
+        raise RuntimeError("model missing")
+
+    monkeypatch.setattr(reranker, "score_pairs", boom)
+    out = reranker.rerank_hits("q", hits, 2)
+    assert [h["text"] for h in out] == ["A", "B"]
+    assert out[0].get("rerank_failed") is True

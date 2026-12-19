@@ -36,6 +36,7 @@ class AskRequest(BaseModel):
     router_strategy: str = Field("llm", description="路由策略：llm=模型分类，rule=关键词规则，none=全库检索")
     top_k: int | None = Field(None, description="召回条数，不填用配置默认值")
     use_keyword: bool | None = Field(None, description="是否启用 BM25 关键词检索（混合检索开关）")
+    use_rerank: bool | None = Field(None, description="是否启用 Cross-Encoder 精排")
 
 
 class AskResponse(BaseModel):
@@ -61,6 +62,8 @@ def stats() -> dict:
             "embed_model": settings.embed_model,
             "top_k": settings.top_k,
             "keyword": settings.enable_keyword_retrieval,
+            "rerank": settings.enable_rerank,
+            "rerank_model": settings.rerank_model,
         },
     }
 
@@ -86,6 +89,7 @@ def ask(req: AskRequest) -> AskResponse:
         router_strategy=strategy,
         top_k=req.top_k,
         use_keyword=req.use_keyword,
+        use_rerank=req.use_rerank,
     )
     return AskResponse(
         question=result.question,
